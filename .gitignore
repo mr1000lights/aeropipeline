@@ -1,0 +1,21 @@
+# Build output
+target/
+*.class
+
+# Generated / local data — not source, don't push
+data/
+/tmp/spark-events/
+spark-warehouse/
+*.crc
+_SUCCESS
+
+# IDE / OS
+.idea/
+*.iml
+.bsp/
+.vscode/
+.DS_Store
+.claude/
+
+# Logs
+*.log

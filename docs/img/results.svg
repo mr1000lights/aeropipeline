@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 470" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
+  <rect x="0" y="0" width="1000" height="470" rx="16" fill="#0d1117"/>
+  <text x="34" y="42" fill="#e6edf3" font-size="21" font-weight="700">Before vs After — measured on local Spark (same job, same data)</text>
+  <text x="34" y="64" fill="#8b98a9" font-size="12.5">300k skewed flight rows · untuned defaults vs tuned (AQE + broadcast + salting)</text>
+
+  <!-- KPI cards -->
+  <!-- Runtime -->
+  <rect x="34" y="88" width="300" height="104" rx="12" fill="#161b22" stroke="#2b3442"/>
+  <text x="52" y="114" fill="#8b98a9" font-size="11.5" letter-spacing="0.5">JOB RUNTIME</text>
+  <text x="52" y="152" fill="#e6edf3" font-size="30" font-weight="700">5.6 s</text>
+  <text x="52" y="178" fill="#3fb950" font-size="13">▼ 55% faster — was 12.4 s (2.2×)</text>
+
+  <!-- Tasks -->
+  <rect x="350" y="88" width="300" height="104" rx="12" fill="#161b22" stroke="#2b3442"/>
+  <text x="368" y="114" fill="#8b98a9" font-size="11.5" letter-spacing="0.5">OUTPUT TASKS (small-files proxy)</text>
+  <text x="368" y="152" fill="#e6edf3" font-size="30" font-weight="700">22</text>
+  <text x="368" y="178" fill="#3fb950" font-size="13">▼ 98% fewer — was 1,017</text>
+
+  <!-- Plan -->
+  <rect x="666" y="88" width="300" height="104" rx="12" fill="#161b22" stroke="#2b3442"/>
+  <text x="684" y="114" fill="#8b98a9" font-size="11.5" letter-spacing="0.5">QUERY PLAN</text>
+  <text x="684" y="146" fill="#e6edf3" font-size="15" font-weight="650">SortMergeJoin → BroadcastHashJoin</text>
+  <text x="684" y="170" fill="#58a6ff" font-size="13">+ AdaptiveSparkPlan (AQE on)</text>
+
+  <!-- Chart 1: runtime -->
+  <rect x="34" y="216" width="452" height="220" rx="12" fill="#161b22" stroke="#2b3442"/>
+  <text x="54" y="244" fill="#8b98a9" font-size="13" font-weight="600">Runtime (seconds) — lower is better</text>
+  <!-- baseline -->
+  <line x1="80" y1="400" x2="456" y2="400" stroke="#2b3442"/>
+  <!-- before bar: 12.4 -->
+  <rect x="150" y="262" width="90" height="138" rx="4" fill="#e0576b"/>
+  <text x="195" y="255" fill="#e0576b" font-size="13" text-anchor="middle" font-weight="700">12.4 s</text>
+  <text x="195" y="420" fill="#8b98a9" font-size="12" text-anchor="middle">Before</text>
+  <!-- after bar: 5.6 -->
+  <rect x="300" y="338" width="90" height="62" rx="4" fill="#3fb950"/>
+  <text x="345" y="330" fill="#3fb950" font-size="13" text-anchor="middle" font-weight="700">5.6 s</text>
+  <text x="345" y="420" fill="#8b98a9" font-size="12" text-anchor="middle">After</text>
+
+  <!-- Chart 2: task count -->
+  <rect x="514" y="216" width="452" height="220" rx="12" fill="#161b22" stroke="#2b3442"/>
+  <text x="534" y="244" fill="#8b98a9" font-size="13" font-weight="600">Output task count — lower is better</text>
+  <line x1="560" y1="400" x2="936" y2="400" stroke="#2b3442"/>
+  <!-- before bar: 1017 (full height ~138) -->
+  <rect x="630" y="262" width="90" height="138" rx="4" fill="#e0576b"/>
+  <text x="675" y="255" fill="#e0576b" font-size="13" text-anchor="middle" font-weight="700">1,017</text>
+  <text x="675" y="420" fill="#8b98a9" font-size="12" text-anchor="middle">Before</text>
+  <!-- after bar: 22 -> tiny (~5px) -->
+  <rect x="780" y="395" width="90" height="5" rx="2" fill="#3fb950"/>
+  <text x="825" y="386" fill="#3fb950" font-size="13" text-anchor="middle" font-weight="700">22</text>
+  <text x="825" y="420" fill="#8b98a9" font-size="12" text-anchor="middle">After</text>
+
+  <!-- caveat -->
+  <text x="34" y="456" fill="#6e7a89" font-size="11">Note: "core utilization %" is not meaningful in local[*] mode (single executor) — measure it on multi-executor YARN. Shuffle rises slightly (4 KB → 31 KB): salting's intended cost, negligible here, pays off against real skew.</text>
+</svg>

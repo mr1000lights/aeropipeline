@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AeroPipeline — Before vs After Tuning</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2330; --border:#2b3442;
+    --ink:#e6edf3; --muted:#8b98a9; --before:#e0576b; --after:#3fb950; --accent:#58a6ff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+  .wrap{max-width:1080px;margin:0 auto;padding:32px 24px 64px}
+  header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:12px}
+  h1{font-size:26px;margin:0;letter-spacing:-.3px}
+  h1 .sub{color:var(--muted);font-weight:400;font-size:15px;margin-left:10px}
+  .badge{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--border);
+    color:var(--muted);white-space:nowrap}
+  .badge.live{color:var(--after);border-color:#28502f;background:#11241688}
+  .badge.sample{color:#d29922;border-color:#5a4a1a;background:#2a220e88}
+  .banner{margin:16px 0 0;padding:10px 14px;border-radius:8px;font-size:13.5px;
+    background:#2a220e;border:1px solid #5a4a1a;color:#e3b341;display:none}
+  .headline{margin:22px 0 6px;font-size:15px;color:var(--muted)}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:14px 0 26px}
+  .kpi{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px}
+  .kpi .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+  .kpi .val{font-size:26px;font-weight:650;margin-top:6px}
+  .kpi .delta{font-size:12.5px;margin-top:4px}
+  .delta.good{color:var(--after)} .delta.bad{color:var(--before)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px}
+  .card h3{margin:0 0 12px;font-size:14px;color:var(--muted);font-weight:600}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  td{padding:7px 4px;border-bottom:1px solid var(--border)}
+  td.metric{color:var(--muted)} td.b{color:var(--before);text-align:right;font-variant-numeric:tabular-nums}
+  td.a{color:var(--after);text-align:right;font-variant-numeric:tabular-nums}
+  .links{display:flex;gap:12px;flex-wrap:wrap;margin-top:26px}
+  .links a{color:var(--accent);text-decoration:none;font-size:13.5px;padding:8px 14px;
+    border:1px solid var(--border);border-radius:8px;background:var(--panel)}
+  .links a:hover{border-color:var(--accent)}
+  footer{margin-top:28px;color:var(--muted);font-size:12px;line-height:1.6}
+  @media(max-width:720px){.kpis{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>AeroPipeline <span class="sub">Spark tuning — before vs after</span></h1>
+    <span id="srcBadge" class="badge">loading…</span>
+  </header>
+
+  <div id="banner" class="banner"></div>
+
+  <p class="headline" id="headline">Local Spark standalone · same job, same data — untuned defaults vs tuned configuration.</p>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="grid">
+    <div class="card"><h3>Runtime &amp; utilization</h3><canvas id="chartMain" height="220"></canvas></div>
+    <div class="card"><h3>Shuffle &amp; GC (lower is better)</h3><canvas id="chartIO" height="220"></canvas></div>
+  </div>
+
+  <div class="card" style="margin-top:18px">
+    <h3>Full metric table</h3>
+    <table id="tbl"><tbody></tbody></table>
+  </div>
+
+  <div class="links">
+    <a href="http://localhost:4040" target="_blank">▶ Live Spark UI (:4040, during a run)</a>
+    <a href="http://localhost:18080" target="_blank">▤ Spark History Server (:18080)</a>
+  </div>
+
+  <footer id="foot"></footer>
+</div>
+
+<script>
+const B = getComputedStyle(document.documentElement).getPropertyValue('--before').trim();
+const A = getComputedStyle(document.documentElement).getPropertyValue('--after').trim();
+
+const fmtMs = ms => ms>=1000 ? (ms/1000).toFixed(1)+' s' : ms+' ms';
+const fmtBytes = b => { if(b>=1<<30) return (b/(1<<30)).toFixed(2)+' GB';
+  if(b>=1<<20) return (b/(1<<20)).toFixed(1)+' MB'; if(b>=1024) return (b/1024).toFixed(0)+' KB'; return b+' B'; };
+const pct = v => v.toFixed(1)+'%';
+
+function pctChange(before, after, lowerIsBetter){
+  if(before===0) return {txt:'—', good:true};
+  const change = (after-before)/before*100;
+  const good = lowerIsBetter ? change<0 : change>0;
+  const arrow = change<0 ? '▼' : '▲';
+  return {txt: arrow+' '+Math.abs(change).toFixed(0)+'%', good};
+}
+
+function kpiCard(label, valBefore, valAfter, fmt, lowerIsBetter){
+  const d = pctChange(valBefore, valAfter, lowerIsBetter);
+  return `<div class="kpi"><div class="label">${label}</div>
+    <div class="val">${fmt(valAfter)}</div>
+    <div class="delta ${d.good?'good':'bad'}">${d.txt} vs ${fmt(valBefore)}</div></div>`;
+}
+
+function render(doc){
+  const b=doc.before, a=doc.after;
+  const live = doc.source==='spark-history-server';
+  const badge=document.getElementById('srcBadge');
+  badge.textContent = live ? '● live — from History Server' : '○ modeled sample';
+  badge.className = 'badge ' + (live?'live':'sample');
+
+  const banner=document.getElementById('banner');
+  if(!live){
+    banner.style.display='block';
+    banner.textContent='Showing modeled sample numbers. Run both jobs, start the History Server, then '
+      +'`python3 scripts/collect_metrics.py` to replace this with your real metrics.';
+  }
+
+  document.getElementById('kpis').innerHTML =
+    kpiCard('Job runtime', b.durationMs, a.durationMs, fmtMs, true) +
+    kpiCard('Core utilization', b.utilizationPct, a.utilizationPct, pct, false) +
+    kpiCard('Shuffle write', b.shuffleWriteBytes, a.shuffleWriteBytes, fmtBytes, true) +
+    kpiCard('Tasks (small-files proxy)', b.numTasks, a.numTasks, v=>v.toLocaleString(), true);
+
+  // Chart 1: runtime (s) + utilization (%) grouped
+  new Chart(document.getElementById('chartMain'),{
+    type:'bar',
+    data:{labels:['Runtime (s)','Utilization (%)'],
+      datasets:[
+        {label:'Before',data:[b.durationMs/1000,b.utilizationPct],backgroundColor:B},
+        {label:'After',data:[a.durationMs/1000,a.utilizationPct],backgroundColor:A}]},
+    options:{responsive:true,plugins:{legend:{labels:{color:'#e6edf3'}}},
+      scales:{x:{ticks:{color:'#8b98a9'},grid:{color:'#2b3442'}},
+              y:{ticks:{color:'#8b98a9'},grid:{color:'#2b3442'}}}}
+  });
+
+  // Chart 2: shuffle read/write + GC in MB / s
+  new Chart(document.getElementById('chartIO'),{
+    type:'bar',
+    data:{labels:['Shuffle read (MB)','Shuffle write (MB)','GC time (s)'],
+      datasets:[
+        {label:'Before',data:[b.shuffleReadBytes/(1<<20),b.shuffleWriteBytes/(1<<20),b.gcMs/1000],backgroundColor:B},
+        {label:'After',data:[a.shuffleReadBytes/(1<<20),a.shuffleWriteBytes/(1<<20),a.gcMs/1000],backgroundColor:A}]},
+    options:{responsive:true,plugins:{legend:{labels:{color:'#e6edf3'}}},
+      scales:{x:{ticks:{color:'#8b98a9'},grid:{color:'#2b3442'}},
+              y:{ticks:{color:'#8b98a9'},grid:{color:'#2b3442'}}}}
+  });
+
+  const rows=[
+    ['Job runtime',fmtMs(b.durationMs),fmtMs(a.durationMs)],
+    ['Core utilization',pct(b.utilizationPct),pct(a.utilizationPct)],
+    ['Total task time',fmtMs(b.totalTaskMs),fmtMs(a.totalTaskMs)],
+    ['Cores used',b.totalCores,a.totalCores],
+    ['Tasks',b.numTasks.toLocaleString(),a.numTasks.toLocaleString()],
+    ['Shuffle read',fmtBytes(b.shuffleReadBytes),fmtBytes(a.shuffleReadBytes)],
+    ['Shuffle write',fmtBytes(b.shuffleWriteBytes),fmtBytes(a.shuffleWriteBytes)],
+    ['GC time',fmtMs(b.gcMs),fmtMs(a.gcMs)],
+    ['Input read',fmtBytes(b.inputBytes),fmtBytes(a.inputBytes)],
+  ];
+  document.querySelector('#tbl tbody').innerHTML =
+    '<tr><td class="metric">Metric</td><td class="b">Before</td><td class="a">After</td></tr>'+
+    rows.map(r=>`<tr><td class="metric">${r[0]}</td><td class="b">${r[1]}</td><td class="a">${r[2]}</td></tr>`).join('');
+
+  document.getElementById('foot').innerHTML =
+    `Source: ${doc.source} · generated ${doc.generatedAt}` +
+    (live?` · apps ${b.appId} / ${a.appId}`:'') +
+    `<br>Utilization = total task time ÷ (runtime × cores). "Before" = untuned defaults (AQE off, 200 shuffle partitions, 2 cores); "After" = tuned (AQE + broadcast + salting, all cores).`;
+}
+
+fetch('./metrics.json',{cache:'no-store'})
+  .then(r=>{if(!r.ok) throw new Error(r.status); return r.json();})
+  .then(render)
+  .catch(err=>{
+    document.getElementById('banner').style.display='block';
+    document.getElementById('banner').textContent=
+      'Could not load metrics.json ('+err+'). Serve this folder with `python3 -m http.server 8000` and open http://localhost:8000/';
+    document.getElementById('srcBadge').textContent='no data';
+  });
+</script>
+</body>
+</html>

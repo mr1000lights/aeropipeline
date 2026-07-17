@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#58a6ff"/>
+    </marker>
+    <style>
+      .panel{fill:#161b22;stroke:#2b3442;stroke-width:1.5;rx:14}
+      .ink{fill:#e6edf3} .muted{fill:#8b98a9} .accent{fill:#58a6ff}
+      .h{font-size:15px;font-weight:700} .lbl{font-size:12.5px} .sm{font-size:11px}
+      .chip{stroke-width:1.5}
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1000" height="560" rx="16" fill="#0d1117"/>
+  <text x="34" y="44" class="ink" font-size="22" font-weight="700">AeroPipeline — Spark optimization architecture</text>
+  <text x="34" y="68" class="muted" font-size="13.5">Pull Source → N-Transformations → Target Write · tuned for on-prem YARN, validated on local Spark</text>
+
+  <!-- SOURCE -->
+  <rect x="34" y="104" width="210" height="150" rx="14" class="panel"/>
+  <text x="54" y="132" class="accent h">① SOURCE</text>
+  <text x="54" y="160" class="ink lbl">BTS On-Time Performance</text>
+  <text x="54" y="182" class="muted sm">flights.csv (fact, 100M+ rows)</text>
+  <text x="54" y="200" class="muted sm">carriers.csv (dim, ~1.6k rows)</text>
+  <text x="54" y="228" class="muted sm">HDFS (prod) · local CSV (dev)</text>
+
+  <!-- TRANSFORMATIONS -->
+  <rect x="300" y="104" width="400" height="270" rx="14" class="panel"/>
+  <text x="322" y="132" class="accent h">② N-TRANSFORMATIONS</text>
+  <text x="322" y="156" class="muted sm">Transformations.scala · pure DataFrame steps</text>
+
+  <!-- trigger chips -->
+  <rect x="322" y="176" width="356" height="52" rx="10" fill="#12241a" stroke="#28502f" class="chip"/>
+  <text x="338" y="200" fill="#3fb950" class="lbl" font-weight="700">🅐 Broadcast join</text>
+  <text x="338" y="218" class="muted sm">carrier dim broadcast → no shuffle on fact table</text>
+
+  <rect x="322" y="238" width="356" height="52" rx="10" fill="#2a220e" stroke="#5a4a1a" class="chip"/>
+  <text x="338" y="262" fill="#d29922" class="lbl" font-weight="700">🅑 Skew salting</text>
+  <text x="338" y="280" class="muted sm">hub keys ATL/ORD/DFW fanned, then re-aggregated</text>
+
+  <rect x="322" y="300" width="356" height="52" rx="10" fill="#0f2233" stroke="#1f4a6b" class="chip"/>
+  <text x="338" y="324" fill="#58a6ff" class="lbl" font-weight="700">🅒 Adaptive repartition</text>
+  <text x="338" y="342" class="muted sm">output files sized from data volume → no tiny files</text>
+
+  <!-- TARGET -->
+  <rect x="756" y="104" width="210" height="150" rx="14" class="panel"/>
+  <text x="776" y="132" class="accent h">③ TARGET</text>
+  <text x="776" y="160" class="ink lbl">Parquet</text>
+  <text x="776" y="182" class="muted sm">~128 MB files (was 400 slivers)</text>
+  <text x="776" y="204" class="muted sm">SaveMode.Overwrite</text>
+  <text x="776" y="228" class="muted sm">HDFS target table</text>
+
+  <!-- arrows between stages -->
+  <line x1="244" y1="179" x2="298" y2="179" stroke="#58a6ff" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="700" y1="179" x2="754" y2="179" stroke="#58a6ff" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <!-- EXECUTION band -->
+  <rect x="34" y="410" width="454" height="118" rx="14" class="panel"/>
+  <text x="54" y="438" class="ink h">Execution &amp; tuning</text>
+  <text x="54" y="464" class="muted sm">spark-defaults.conf · spark-submit-onprem-yarn.sh</text>
+  <rect x="54" y="478" width="180" height="34" rx="8" fill="#1c2330" stroke="#2b3442"/>
+  <text x="66" y="500" class="ink sm">local[*] — dev / validate</text>
+  <rect x="248" y="478" width="220" height="34" rx="8" fill="#1c2330" stroke="#2b3442"/>
+  <text x="260" y="500" class="ink sm">on-prem YARN — 29 exec @ 5c/18g, ~95%</text>
+
+  <!-- OBSERVABILITY band -->
+  <rect x="512" y="410" width="454" height="118" rx="14" class="panel"/>
+  <text x="532" y="438" class="ink h">Observability</text>
+  <text x="532" y="464" class="muted sm">event logs → REST → metrics.json → landing page</text>
+  <rect x="532" y="478" width="120" height="34" rx="8" fill="#1c2330" stroke="#2b3442"/>
+  <text x="544" y="500" class="ink sm">Spark UI :4040</text>
+  <rect x="662" y="478" width="140" height="34" rx="8" fill="#1c2330" stroke="#2b3442"/>
+  <text x="674" y="500" class="ink sm">History Server :18080</text>
+  <rect x="812" y="478" width="134" height="34" rx="8" fill="#12241a" stroke="#28502f"/>
+  <text x="824" y="500" fill="#3fb950" class="sm">Before/After page</text>
+
+  <!-- connectors to bands -->
+  <line x1="500" y1="374" x2="500" y2="404" stroke="#2b3442" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>

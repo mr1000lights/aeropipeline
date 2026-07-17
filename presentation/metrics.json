@@ -1,0 +1,32 @@
+{
+  "generatedAt": "2026-07-17T15:56:11.212045+00:00",
+  "source": "spark-history-server",
+  "historyUrl": "http://localhost:18080",
+  "resolution": "explicit --before-id/--after-id",
+  "before": {
+    "durationMs": 12436,
+    "totalCores": 2,
+    "totalTaskMs": 12436,
+    "gcMs": 0,
+    "shuffleReadBytes": 4142,
+    "shuffleWriteBytes": 4142,
+    "inputBytes": 10334156,
+    "numTasks": 1017,
+    "utilizationPct": 50.0,
+    "appId": "local-1784301640307",
+    "appName": "AeroPipeline-FlightDelay"
+  },
+  "after": {
+    "durationMs": 5587,
+    "totalCores": 8,
+    "totalTaskMs": 5587,
+    "gcMs": 0,
+    "shuffleReadBytes": 31281,
+    "shuffleWriteBytes": 31281,
+    "inputBytes": 10247372,
+    "numTasks": 22,
+    "utilizationPct": 12.5,
+    "appId": "local-1784301713444",
+    "appName": "AeroPipeline-FlightDelay"
+  }
+}

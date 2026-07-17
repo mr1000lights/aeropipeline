@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.aeropipeline</groupId>
+    <artifactId>aeropipeline</artifactId>
+    <version>1.0.0</version>
+    <packaging>jar</packaging>
+    <name>AeroPipeline</name>
+    <description>Scala Spark flight-delay pipeline optimized for on-prem Hadoop/YARN at ~95% utilization</description>
+
+    <properties>
+        <maven.compiler.source>11</maven.compiler.source>
+        <maven.compiler.target>11</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <!-- Version alignment: pin against the on-prem cluster runtime to avoid provided/compile drift -->
+        <scala.version>2.12.18</scala.version>
+        <scala.binary.version>2.12</scala.binary.version>
+        <spark.version>3.5.1</spark.version>
+        <scalatest.version>3.2.18</scalatest.version>
+
+        <!-- M1 Build Acceleration knobs -->
+        <!-- forkCount 1C = 1 fork per available core; reuseForks keeps JVMs warm across suites -->
+        <surefire.forkCount>1C</surefire.forkCount>
+        <!-- Parallel suite execution disabled: suites share a JVM-wide SparkContext singleton;
+             running them concurrently causes one suite's afterAll() to stop the SparkContext
+             while another suite is still using it, aborting all in-flight tests. -->
+        <scalatest.parallel>false</scalatest.parallel>
+        <!-- Empty => run ALL tags locally. CI overrides with -Dsuite.group=<shard>. -->
+        <suite.group></suite.group>
+        <!-- Spark 3.5.x / Hadoop 3.3.x require JDK ≤ 17 (Subject.getSubject removed in JDK 24).
+             Maven on this machine runs JDK 26 (Homebrew); pin the test fork to Temurin 17.
+             Override via -Dscalatest.javaHome=<path> when the JDK lives elsewhere. -->
+        <scalatest.javaHome>/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home</scalatest.javaHome>
+    </properties>
+
+    <dependencies>
+        <!-- Spark is 'provided': it lives on the YARN cluster classpath, keep it OUT of the fat jar -->
+        <dependency>
+            <groupId>org.apache.spark</groupId>
+            <artifactId>spark-core_${scala.binary.version}</artifactId>
+            <version>${spark.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.spark</groupId>
+            <artifactId>spark-sql_${scala.binary.version}</artifactId>
+            <version>${spark.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.scala-lang</groupId>
+            <artifactId>scala-library</artifactId>
+            <version>${scala.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- Test scope -->
+        <dependency>
+            <groupId>org.scalatest</groupId>
+            <artifactId>scalatest_${scala.binary.version}</artifactId>
+            <version>${scalatest.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- Scala compiler: incremental + parallel. -->
+            <plugin>
+                <groupId>net.alchim31.maven</groupId>
+                <artifactId>scala-maven-plugin</artifactId>
+                <version>4.9.1</version>
+                <configuration>
+                    <!-- 'incremental' recompiles only changed sources; huge win on warm CI caches -->
+                    <recompileMode>incremental</recompileMode>
+                    <jvmArgs>
+                        <jvmArg>-Xms512m</jvmArg>
+                        <jvmArg>-Xmx2g</jvmArg>
+                    </jvmArgs>
+                    <args>
+                        <arg>-deprecation</arg>
+                        <arg>-feature</arg>
+                        <!-- parallelize typer/backend phases across cores -->
+                        <arg>-Ybackend-parallelism</arg>
+                        <arg>8</arg>
+                    </args>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>scala-compile-first</id>
+                        <phase>process-resources</phase>
+                        <goals><goal>add-source</goal><goal>compile</goal></goals>
+                    </execution>
+                    <execution>
+                        <id>scala-test-compile</id>
+                        <phase>process-test-resources</phase>
+                        <goals><goal>testCompile</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- Surefire tuned for parallel forks. The CI matrix (Module 1) shards suites ACROSS
+                 runners; forkCount shards them ACROSS cores WITHIN a runner. Two-level parallelism. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <forkCount>${surefire.forkCount}</forkCount>
+                    <reuseForks>true</reuseForks>
+                    <!-- Permissive JVM reflections setup for Java 16+ runtimes -->
+                    <argLine>
+                        --add-opens=java.base/sun.nio.ch=ALL-UNNAMED
+                        --add-opens=java.base/java.nio=ALL-UNNAMED
+                        --add-opens=java.base/java.util=ALL-UNNAMED
+                        --add-opens=java.base/java.lang=ALL-UNNAMED
+                        --add-opens=java.base/java.lang.invoke=ALL-UNNAMED
+                    </argLine>
+                    <!-- The CI job injects -Dsuite.group=<shard> to select ScalaTest tags -->
+                    <systemPropertyVariables>
+                        <suite.group>${suite.group}</suite.group>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+
+            <!-- ScalaTest runner with intra-suite parallel execution -->
+            <plugin>
+                <groupId>org.scalatest</groupId>
+                <artifactId>scalatest-maven-plugin</artifactId>
+                <version>2.2.0</version>
+                <configuration>
+                    <reportsDirectory>${project.build.directory}/scalatest-reports</reportsDirectory>
+                    <parallel>${scalatest.parallel}</parallel>
+                    <javaHome>${scalatest.javaHome}</javaHome>
+                    <junitxml>.</junitxml>
+                    <!-- Permissive JVM reflections setup for Java 16+ runtimes -->
+                    <argLine>
+                        --add-opens=java.base/sun.nio.ch=ALL-UNNAMED
+                        --add-opens=java.base/java.nio=ALL-UNNAMED
+                        --add-opens=java.base/java.util=ALL-UNNAMED
+                        --add-opens=java.base/java.lang=ALL-UNNAMED
+                        --add-opens=java.base/java.lang.invoke=ALL-UNNAMED
+                    </argLine>
+                    <!-- Selects only the suites tagged with the shard name. Empty = all. -->
+                    <tagsToInclude>${suite.group}</tagsToInclude>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>test</id>
+                        <goals><goal>test</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- Shade: build the deploy jar WITHOUT provided Spark/Scala. Keeps the artifact small
+                 and avoids classpath conflicts on the cluster. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.5.3</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals><goal>shade</goal></goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
