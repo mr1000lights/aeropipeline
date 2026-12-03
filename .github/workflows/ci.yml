@@ -1,0 +1,106 @@
+# AeroPipeline CI — Module 1 (GitHub Actions + Scala/Maven, JDK 17)
+#
+# Layout:
+#   build   : resolve deps once, compile main + test sources, warm the ~/.m2 cache
+#   test    : 3-way matrix, one runner per ScalaTest tag (fast / transform / integration).
+#             Tags are declared in src/test/scala/... and selected via -Dsuite.group, which the
+#             pom wires into scalatest-maven-plugin <tagsToInclude>.
+#   package : shaded deploy jar, only after every shard is green
+#
+# Two levels of parallelism: shards across runners (this matrix) and Maven module threads
+# within a runner (-T 1C). Suites inside a shard stay serial on purpose — they share a
+# JVM-wide SparkContext (see <scalatest.parallel> in pom.xml).
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # -B batch mode, no transfer progress spam, fail fast on the first broken module.
+  MAVEN_ARGS: -B -ntp -T 1C --fail-fast
+  # Note: pom.xml pins scalatest.javaHome to a macOS Temurin path. Every step that runs tests
+  # overrides it with the runner's $JAVA_HOME, otherwise the forked test JVM can't start.
+
+jobs:
+  build:
+    name: compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven            # keys ~/.m2/repository on the hash of pom.xml
+
+      - name: Resolve dependencies and plugins
+        run: mvn $MAVEN_ARGS dependency:go-offline
+
+      - name: Compile main + test sources
+        run: mvn $MAVEN_ARGS test-compile
+
+  test:
+    name: test (${{ matrix.shard }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false            # let every shard report, so one red shard doesn't hide another
+      matrix:
+        shard: [fast, transform, integration]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Run ScalaTest shard
+        run: mvn $MAVEN_ARGS test -Dsuite.group=${{ matrix.shard }} -Dscalatest.javaHome="$JAVA_HOME"
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scalatest-${{ matrix.shard }}
+          path: target/scalatest-reports/
+          retention-days: 7
+
+  package:
+    name: package
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # Tests already ran on the shards; don't run them a fourth time.
+      - name: Build shaded jar
+        run: mvn $MAVEN_ARGS package -DskipTests
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aeropipeline-jar
+          path: target/aeropipeline-*.jar
+          retention-days: 14

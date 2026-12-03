@@ -1,54 +1,114 @@
 # AeroPipeline
 
-**A Scala Spark pipeline that tunes itself for ~95% cluster utilization — and proves it, before vs after, on real metrics.**
+**A Scala Spark pipeline that tunes itself toward ~95% cluster utilization — and proves every claim with before/after metrics.**
 
 ![Spark](https://img.shields.io/badge/Apache%20Spark-3.5.1-E25A1C?logo=apachespark&logoColor=white)
 ![Scala](https://img.shields.io/badge/Scala-2.12-DC322F?logo=scala&logoColor=white)
 ![Build](https://img.shields.io/badge/build-Maven-C71A36?logo=apachemaven&logoColor=white)
+![CI](https://github.com/mr1000lights/aeropipeline/actions/workflows/ci.yml/badge.svg)
 ![Runtime](https://img.shields.io/badge/runtime-12.4s%20→%205.6s%20(2.2×)-3fb950)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-AeroPipeline takes a public flight-delay workload (US DOT / BTS On-Time Performance) through the
-universal big-data paradigm — **Pull Source → N-Transformations → Target Write** — and applies three
-targeted Spark optimizations. You can stand it up on a laptop in minutes and watch the before/after
-difference in a live dashboard fed by the Spark History Server.
+---
+
+## Project description
+
+AeroPipeline is a reference implementation of a **performance-engineered Spark batch job**. It
+runs a real-world workload — US DOT / BTS airline on-time data, aggregated into delay statistics
+per origin airport — through the universal big-data pattern **Pull Source → N-Transformations →
+Target Write**, and fixes the three inefficiencies that waste most Spark clusters: shuffle-heavy
+joins, data skew, and the small-files problem.
+
+The intent is not the flight-delay answer itself. It is a **repeatable, measurable method for
+making a Spark job cheaper and faster**: every optimization is a small, pure, unit-tested
+transformation; every cluster setting is derived from the node shape rather than guessed; and
+every speedup is shown with numbers pulled from the Spark History Server, not asserted.
+
+It doubles as a template: swap in your own source, transformations and target, keep the
+tuning, tests and benchmark harness.
 
 ---
 
 ## The problem
 
-A naive Spark job against skewed, high-volume data wastes the cluster in three specific ways:
+A naively written Spark job on skewed, high-volume data under-uses the cluster you are paying for.
+On the BTS workload this shows up in three specific ways:
 
-| # | Problem | Symptom |
-|---|---------|---------|
-| 🅐 | **Shuffle-heavy joins** — the small carrier dimension is joined to the 100M-row fact table with a sort-merge join | a full shuffle + sort stage the job doesn't need |
-| 🅑 | **Data skew** — a few hubs (ATL, ORD, DFW) hold a huge share of rows | a handful of reduce tasks straggle while the rest sit idle → low utilization |
-| 🅒 | **The small-files problem** — writing after a 200/400-way shuffle emits hundreds of tiny files | NameNode pressure and slow downstream reads |
+| # | Problem | Why it happens | Symptom |
+|---|---------|----------------|---------|
+| 🅐 | **Shuffle-heavy joins** | A tiny carrier lookup table is joined to a 100M-row fact table with a sort-merge join. | An entire shuffle + sort stage the job doesn't need. |
+| 🅑 | **Data skew** | A few hub airports (ATL, ORD, DFW) own a large share of rows, so their reduce tasks get most of the data. | A handful of straggler tasks run long while the rest of the cluster sits idle. |
+| 🅒 | **Small-files problem** | Writing straight after a 200/400-way shuffle emits one file per partition. | Hundreds of tiny Parquet files → NameNode pressure and slow downstream reads. |
 
-## The approach
+On top of the code, default executor sizing (1 core / small heap) leaves cluster cores and memory
+idle, while aggressive sizing without overhead headroom causes OOM container kills. The goal is a
+steady **~95% utilization with no OOM**.
 
-Each problem maps to one transformation and a config lever. All three live in
-[`Transformations.scala`](src/main/scala/com/aeropipeline/transformations/Transformations.scala)
-as pure, unit-tested `DataFrame → DataFrame` steps.
+---
 
-| # | Fix | What it does |
-|---|-----|--------------|
-| 🅐 | **Broadcast join** | Broadcasts the carrier dim → map-side join, no shuffle of the fact table. |
-| 🅑 | **Skew salting** | Adds a salt to hot keys, aggregates in two phases, re-aggregates to the true key — flattening the straggler tail. Proven salt-invariant by a unit test. |
-| 🅒 | **Adaptive repartition** | Sizes the output partition count from data volume (`ceil(bytes / 128MB)`) so files land ~128 MB instead of hundreds of slivers. |
+## Approach
 
-On top of the code, [`spark-defaults.conf`](src/main/resources/spark-defaults.conf) and
-[`spark-submit-onprem-yarn.sh`](scripts/spark-submit-onprem-yarn.sh) size executors for **~95%
-utilization without OOM** on an on-prem YARN cluster (worked example: 10×16c/64GB → 29 executors @
-5 cores / 18 GB + 3 GB overhead, AQE + dynamic allocation on).
+Each problem maps to one transformation plus one configuration lever. All transformations live in
+[`Transformations.scala`](src/main/scala/com/aeropipeline/transformations/Transformations.scala) as
+pure `DataFrame → DataFrame` functions, each covered by a unit test.
+
+| # | Fix | How it works | Config lever |
+|---|-----|--------------|--------------|
+| 🅐 | **Broadcast join** | The carrier dimension is broadcast to every executor, turning the join map-side — the fact table is never shuffled. | `spark.sql.autoBroadcastJoinThreshold=64m` |
+| 🅑 | **Skew salting** | Hot keys get a random salt, aggregation runs in two phases (salted, then re-aggregated on the true key), spreading a hub's rows across many tasks. A test proves results are identical with and without salt. | `spark.sql.adaptive.skewJoin.enabled=true` |
+| 🅒 | **Adaptive write partitioning** | The output partition count is computed from data volume — `ceil(bytes / 128 MB)` — so files land at ~128 MB instead of hundreds of slivers. | `spark.sql.adaptive.advisoryPartitionSizeInBytes=128m` |
+| 🅓 | **Executor sizing for ~95%** | Derived from node shape: reserve 1 core + 1 GB per node for the OS, 5 cores per executor, memory split into heap + 3 GB overhead. Worked example 10 × 16c/64GB → 29 executors @ 5c / 18 GB. | [`spark-defaults.conf`](src/main/resources/spark-defaults.conf), [`spark-submit-onprem-yarn.sh`](scripts/spark-submit-onprem-yarn.sh) |
+| 🅔 | **Anti-OOM baseline** | AQE (coalescing + skew-join), dynamic allocation with shuffle tracking, G1GC, Kryo, speculation for stragglers. | `spark.sql.adaptive.*`, `spark.dynamicAllocation.*` |
+
+Every change is logged with file and line references in the
+[Performance Remediation Log](docs/PERFORMANCE_REMEDIATION_LOG.md) (R-01 … R-05).
+
+**Build & CI.** The Maven build compiles Scala incrementally with parallel backend phases, and
+GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) runs the test suite as a three-way matrix —
+one runner per ScalaTest tag (`fast`, `transform`, `integration`) — before building the shaded
+deploy jar.
+
+---
 
 ## Architecture
 
 <p align="center"><img src="docs/img/architecture.svg" alt="AeroPipeline architecture" width="900"></p>
 
-## Results
+```mermaid
+flowchart LR
+    subgraph SRC["Pull Source"]
+        F[flights.csv<br/>BTS fact table]
+        C[carriers.csv<br/>dimension]
+    end
+    subgraph TX["N-Transformations"]
+        A["🅐 enrichWithCarrier<br/>broadcast join"] --> D["onlyDelayed<br/>&gt;15 min BTS"] --> R[withRoute] --> B["🅑 delaysByOriginSalted<br/>2-phase salted agg"]
+    end
+    subgraph TGT["Target Write"]
+        W["🅒 coalesceForWrite<br/>ceil(bytes / 128 MB)"] --> P[(Parquet)]
+    end
+    F --> A
+    C -. broadcast .-> A
+    B --> W
+    G[gen_sample_data.py<br/>skewed synthetic] --> F
+    P -.-> EV[Spark event logs] --> HS[History Server<br/>REST API] --> M[collect_metrics.py<br/>metrics.json] --> UI[presentation/<br/>before vs after]
+```
 
-Measured locally on 300k skewed rows — same job, same data, untuned defaults vs the tuned configuration.
+| Layer | Technology |
+|-------|------------|
+| Language / build | Scala 2.12, Maven (scala-maven-plugin, shade, ScalaTest) |
+| Engine | Apache Spark 3.5.1 — AQE, dynamic allocation, Kryo, G1GC |
+| Runtime | Local `local[*]` for validation; on-prem Hadoop/YARN (cluster mode) for production |
+| CI | GitHub Actions — sharded ScalaTest matrix, cached `~/.m2`, shaded jar artifact |
+| Observability | Spark UI (:4040), Spark History Server (:18080) REST API → `metrics.json` → static dashboard |
+
+---
+
+## Results & validation
+
+### 1. Measured locally — before vs after
+
+Same job, same 300k skewed rows, untuned defaults vs tuned configuration. Numbers are pulled from
+the Spark History Server by [`collect_metrics.py`](scripts/collect_metrics.py).
 
 <p align="center"><img src="docs/img/results.svg" alt="Before vs after results" width="900"></p>
 
@@ -58,21 +118,40 @@ Measured locally on 300k skewed rows — same job, same data, untuned defaults v
 | Output tasks | 1,017 | **22** | ▼ 98% |
 | Cores used | 2 | 8 | tuned parallelism |
 | Query plan | SortMergeJoin | **BroadcastHashJoin + AQE** | shuffle removed |
-| Shuffle write | 4 KB | 31 KB | salting's intended cost (negligible here) |
+| Shuffle write | 4 KB | 31 KB | salting's intended cost |
 
-> **Reading the numbers honestly.** The headline wins are runtime and task count. "Core utilization %"
-> is *not* meaningful in `local[*]` mode (a single executor reports the driver's uptime, so the proxy
-> is ≈ 1/cores) — measure utilization on a multi-executor YARN cluster. The small shuffle increase is
-> the deliberate cost of salting, which pays for itself against real-world skew at scale.
+### 2. Correctness — automated tests
 
-The dashboard is generated live from your own runs — see below.
+| Suite | CI shard | What it proves |
+|-------|----------|----------------|
+| `TransformationsSpec` | `fast`, `transform` | Broadcast enrichment, 15-minute delay filter, route derivation, partition-count math, rejection of salt ≤ 0, and **salt-invariance**: `delaysByOriginSalted(df, 16) == delaysByOriginSalted(df, 1)` — salting changes data distribution, never the answer. |
+| `FlightDelayPipelineSpec` | `integration` | Full `build()` composition and a source → transform → Parquet round trip with adaptively sized output. |
+
+### 3. Modeled for on-prem YARN (not yet measured)
+
+Reference cluster 10 × 16 vCores × 64 GB, medium-to-high BTS workload (~500 MB – 10 GB):
+
+| Metric | Baseline | Optimized |
+|--------|----------|-----------|
+| Steady-state core utilization | ~55–65% | **~95%** |
+| Reduce-stage node idle time | high (hub skew) | **↓ ~40%** |
+| Output files | ~400 slivers | **~8 × ~128 MB** |
+| OOM / container kills | intermittent | none observed locally |
+
+> **Reading the numbers honestly.** Section 1 is measured; Section 3 is an engineering estimate from
+> the config model and DAG analysis, clearly labeled as such. "Core utilization %" is not meaningful in
+> `local[*]` mode (one executor), so it must be measured on a multi-executor cluster. The small
+> shuffle-write increase is the deliberate cost of salting, which pays for itself against real skew
+> at scale. Full details: [Validation & Benchmark Report](docs/VALIDATION_BENCHMARK_REPORT.md).
+
+---
 
 ## Quickstart (local, macOS)
 
-Full step-by-step with validation checkpoints is in [`docs/RUNBOOK.md`](docs/RUNBOOK.md). The short version:
+The step-by-step guide with checkpoints is in [`docs/RUNBOOK.md`](docs/RUNBOOK.md). Short version:
 
 ```bash
-# prereqs: Java 17 + Spark 3.5.1 + Maven (see RUNBOOK Step 0–1)
+# prereqs: Java 17 + Spark 3.5.1 + Maven (RUNBOOK steps 0–1)
 mvn -T 1C clean package                                  # build the shaded jar + run tests
 python3 scripts/gen_sample_data.py --rows 300000 --out ./data
 mkdir -p /tmp/spark-events
@@ -83,21 +162,36 @@ SPARK_HISTORY_OPTS="-Dspark.history.fs.logDirectory=file:/tmp/spark-events" \
 bash scripts/run-local-after.sh                          # tuned run
 
 python3 scripts/collect_metrics.py --out presentation/metrics.json
-(cd presentation && python3 -m http.server 8000)         # open http://localhost:8000
+(cd presentation && python3 -m http.server 8000)         # http://localhost:8000
 ```
 
-During a run, the live **Spark UI** is at <http://localhost:4040>; completed runs live in the
-**History Server** at <http://localhost:18080>. The landing page reads `metrics.json` and flips to a
-green "● live" badge once populated.
+Run a single test shard the way CI does: `mvn test -Dsuite.group=transform`.
+
+---
+
+## Scope for improvement
+
+| Area | Next step | Why it matters |
+|------|-----------|----------------|
+| **Measured cluster numbers** | Run `spark-submit-onprem-yarn.sh` on a real BTS month in HDFS and replace the modeled table with Spark UI / History Server figures. | Turns the ~95% utilization and ~40% idle-time claims from estimates into evidence. |
+| **Databricks target** | Add a cluster spec + job definition for AWS / Azure / GCP Databricks alongside the YARN profile, with Photon and autoscaling. | Covers the cloud migration path, not just on-prem. |
+| **Metrics-driven partitioning** | Feed real input size (from file listing or table stats) into `coalesceForWrite` instead of the `--estimatedBytes` argument. | Removes a manual input and keeps files near 128 MB as volumes change. |
+| **Adaptive salting** | Detect hot keys from a sample and salt only those, with the salt factor sized from the skew ratio. | Avoids paying the salting shuffle cost on keys that aren't skewed. |
+| **PySpark port** | Mirror the transformations and tests in PySpark. | Same method for Python-first teams. |
+| **Scale benchmark** | Benchmark Low / Medium / High tiers (OpenFlights → one BTS month → full 1987–2025 history). | Shows how each optimization's payoff grows with data size. |
+| **CI performance gate** | Run a small benchmark in CI and fail the build if runtime or task count regresses past a threshold. | Keeps the speedups from silently eroding. |
+
+---
 
 ## Repo layout
 
 ```
 aeropipeline/
+├── .github/workflows/ci.yml               # sharded test matrix + shaded jar
 ├── src/main/scala/com/aeropipeline/
 │   ├── FlightDelayPipeline.scala          # entrypoint: pull → transform → write
 │   └── transformations/Transformations.scala  # 🅐 broadcast · 🅑 salt · 🅒 adaptive repartition
-├── src/main/resources/spark-defaults.conf # 95%-utilization tuning
+├── src/main/resources/spark-defaults.conf # ~95%-utilization tuning
 ├── src/test/scala/...                     # ScalaTest suites (incl. salt-invariance)
 ├── scripts/
 │   ├── spark-submit-onprem-yarn.sh        # production submit (YARN)
@@ -105,24 +199,18 @@ aeropipeline/
 │   ├── gen_sample_data.py                 # skewed synthetic data
 │   └── collect_metrics.py                 # History Server REST → metrics.json
 ├── presentation/                          # before/after landing page (+ metrics.json)
-└── docs/                                  # RUNBOOK, remediation log, sources, diagrams
+└── docs/                                  # runbook, remediation log, benchmark report, sources, diagrams
 ```
 
 ## Contributing
 
-Contributions are welcome — this is a template meant to be extended.
-
-- **Good first issues:** add a PySpark port of the transformations; add a Databricks submit profile
-  alongside the YARN one; wire a metrics-driven partition estimator into `coalesceForWrite`.
-- **How to contribute:** fork → branch (`feature/…`) → keep transformations pure and unit-tested
-  (mirror the salt-invariance style) → `mvn -T 1C clean test` green → open a PR describing the
-  before/after impact.
-- Please keep the "prove it with metrics" spirit: if a change claims a speedup, include the
-  before/after numbers from a local run.
+Contributions are welcome — pick anything from *Scope for improvement*.
+Fork → branch (`feature/…`) → keep transformations pure and unit-tested → `mvn -T 1C clean test`
+green → open a PR with before/after numbers from a local run. If a change claims a speedup, prove it.
 
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
 
 ---
-*Data: [BTS Airline On-Time Statistics](https://www.transtats.bts.gov/ontime/). A flight is counted as delayed above the 15-minute BTS threshold.*
+*Data: [BTS Airline On-Time Statistics](https://www.transtats.bts.gov/ontime/). A flight counts as delayed above the 15-minute BTS threshold.*
